@@ -1,6 +1,6 @@
 require("dotenv").config({ quiet: true });
 
-const { Client, Events, GatewayIntentBits } = require("discord.js");
+const { Client, Events, GatewayIntentBits, SlashCommandBuilder } = require("discord.js");
 const { panels } = require("./role-panels");
 const {
   getRoleNamesForScope,
@@ -10,6 +10,8 @@ const {
 
 const token = process.env.BOT_TOKEN ?? process.env.bot_token;
 const guildId = process.argv[2];
+const mcWakeUrl = process.env.MC_WAKE_URL?.trim().replace(/\/+$/, "");
+const mcWakeKey = process.env.MC_WAKE_KEY?.trim();
 
 if (!token) {
   throw new Error("Missing BOT_TOKEN. Add it to .env before running this command.");
@@ -100,13 +102,102 @@ async function handleRoleSelection(interaction) {
   }
 }
 
-client.once(Events.ClientReady, (readyClient) => {
+async function handleMcCommand(interaction) {
+  if (interaction.guildId !== guildId) {
+    await interaction.reply({ content: "这个 MC 指令未在当前服务器启用。", ephemeral: true });
+    return;
+  }
+
+  if (!mcWakeUrl || !mcWakeKey) {
+    await interaction.reply({ content: "未配置 MC_WAKE_URL 或 MC_WAKE_KEY。", ephemeral: true });
+    return;
+  }
+
+  const sub = interaction.options.getSubcommand();
+  if (sub !== "start" && sub !== "status") {
+    await interaction.reply({ content: "不支持这个 MC 子指令。", ephemeral: true });
+    return;
+  }
+
+  await interaction.deferReply();
+
+  let reply;
+  try {
+    const url = new URL(sub, mcWakeUrl.endsWith("/") ? mcWakeUrl : `${mcWakeUrl}/`);
+    url.searchParams.set("key", mcWakeKey);
+    const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+
+    if (!response.ok) {
+      console.error(sub, response.status);
+      reply = `MC 请求失败（HTTP ${response.status}）。`;
+    } else {
+      const body = (await response.text()).trim();
+      reply = sub === "start" ? body || "已发送开机请求。" : body || "MC 唤醒服务未返回状态。";
+      if (sub === "status") {
+        let data;
+        try {
+          data = JSON.parse(body);
+        } catch {
+          // Keep the response as plain text.
+        }
+        if (data?.status !== undefined) {
+          const lines = [
+            `状态：${data.status}`,
+            `地址：${data.domain || "is14w.duckdns.org"}`
+          ];
+          if (data.ip) {
+            lines.push(`当前 IP：${data.ip}`);
+          }
+          reply = lines.join("\n");
+        }
+      }
+    }
+  } catch {
+    console.error(`MC ${sub} request failed.`);
+    reply = "请求 MC 唤醒服务失败，请稍后重试。";
+  }
+  await interaction.editReply(reply);
+}
+
+client.once(Events.ClientReady, async (readyClient) => {
   console.log(
     `Role-panel listener started as ${readyClient.user.tag} for server ${guildId}.`
   );
+
+  if (!mcWakeUrl || !mcWakeKey) {
+    console.warn("Skipping /mc registration because MC_WAKE_URL or MC_WAKE_KEY is missing.");
+    return;
+  }
+
+  try {
+    const command = new SlashCommandBuilder()
+      .setName("mc")
+      .setDescription("管理 Minecraft 服务器")
+      .addSubcommand((sub) => sub.setName("start").setDescription("启动 Minecraft 服务器"))
+      .addSubcommand((sub) => sub.setName("status").setDescription("查看 Minecraft 服务器状态"));
+    const guild = await readyClient.guilds.fetch(guildId);
+    const commands = await guild.commands.fetch();
+    const existing = commands.find((candidate) => candidate.name === "mc" && candidate.type === 1);
+    if (existing) {
+      await existing.edit(command.toJSON());
+    } else {
+      await guild.commands.create(command.toJSON());
+    }
+  } catch {
+    console.error("Could not register /mc for server", guildId);
+  }
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
+  if (interaction.isChatInputCommand() && interaction.commandName === "mc") {
+    try {
+      await handleMcCommand(interaction);
+    } catch {
+      console.error("Could not respond to /mc interaction.");
+    }
+    return;
+  }
+
   if (!interaction.isStringSelectMenu()) {
     return;
   }
