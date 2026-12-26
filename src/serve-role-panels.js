@@ -114,7 +114,7 @@ async function handleMcCommand(interaction) {
   }
 
   const sub = interaction.options.getSubcommand();
-  if (sub !== "start" && sub !== "status") {
+  if (sub !== "start" && sub !== "status" && sub !== "restart") {
     await interaction.reply({ content: "不支持这个 MC 子指令。", ephemeral: true });
     return;
   }
@@ -125,14 +125,16 @@ async function handleMcCommand(interaction) {
   try {
     const url = new URL(sub, mcWakeUrl.endsWith("/") ? mcWakeUrl : `${mcWakeUrl}/`);
     url.searchParams.set("key", mcWakeKey);
-    const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    const response = await fetch(url, { signal: AbortSignal.timeout(sub === "restart" ? 150000 : 15000) });
 
     if (!response.ok) {
       console.error(sub, response.status);
       reply = `MC 请求失败（HTTP ${response.status}）。`;
     } else {
       const body = (await response.text()).trim();
-      reply = sub === "start" ? body || "已发送开机请求。" : body || "MC 唤醒服务未返回状态。";
+      reply = sub === "restart"
+        ? body || "已触发安全重启。"
+        : sub === "start" ? body || "已发送开机请求。" : body || "MC 唤醒服务未返回状态。";
       if (sub === "status") {
         let data;
         try {
@@ -174,7 +176,8 @@ client.once(Events.ClientReady, async (readyClient) => {
       .setName("mc")
       .setDescription("管理 Minecraft 服务器")
       .addSubcommand((sub) => sub.setName("start").setDescription("启动 Minecraft 服务器"))
-      .addSubcommand((sub) => sub.setName("status").setDescription("查看 Minecraft 服务器状态"));
+      .addSubcommand((sub) => sub.setName("status").setDescription("查看 Minecraft 服务器状态"))
+      .addSubcommand((sub) => sub.setName("restart").setDescription("安全存盘并重启 Minecraft 服务器"));
     const guild = await readyClient.guilds.fetch(guildId);
     const commands = await guild.commands.fetch();
     const existing = commands.find((candidate) => candidate.name === "mc" && candidate.type === 1);
